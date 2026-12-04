@@ -135,10 +135,18 @@ notify_update() {
 }
 
 # A failed rebuild leaves the running binary untouched, but is worth telling
-# someone about; include the tail of the build log.
+# someone about; include the tail of the build log. A repeatedly failing build
+# is only reported once per version/module combination, so cron does not send
+# the same failure notification on every run.
 notify_failure() {
   version="${CADDY_VERSION:-latest}"
   modules="${CADDY_MODULES:-<none>}"
+  key="${version}|${modules}"
+  if [ -s /tmp/caddy-failure.notified ] && [ "$(cat /tmp/caddy-failure.notified)" = "$key" ]; then
+    log "Auto-update: failure already reported for ${version}; not repeating"
+    return 0
+  fi
+
   current="$(/usr/bin/caddy version 2>/dev/null | head -n 1 || true)"
   log_tail="$(tail -n 10 /tmp/caddy-update-build.log 2>/dev/null | cut -c1-200 | head -c 1200)"
 
@@ -147,10 +155,11 @@ notify_failure() {
     "$(hostname)" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" \
     "$version" "$modules" "${current:-unknown}" "$log_tail")"
 
+  sent=0
   status=0
   send_mail_text "$subject" "$body" || status=$?
   case "$status" in
-    0) log "Auto-update: failure mail sent" ;;
+    0) log "Auto-update: failure mail sent"; sent=1 ;;
     1) log "Auto-update: failed to send failure mail" ;;
     2) log "Auto-update: mail notifications not configured" ;;
   esac
@@ -160,10 +169,14 @@ notify_failure() {
   status=0
   send_discord_text "$content" || status=$?
   case "$status" in
-    0) log "Auto-update: failure Discord notification sent" ;;
+    0) log "Auto-update: failure Discord notification sent"; sent=1 ;;
     1) log "Auto-update: failed to send failure Discord notification (details: /tmp/discord-error)" ;;
     2) log "Auto-update: Discord notifications not configured" ;;
   esac
+
+  if [ "$sent" -eq 1 ]; then
+    printf '%s' "$key" >/tmp/caddy-failure.notified
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -302,6 +315,10 @@ if ! build_caddy /usr/bin/caddy.next >/tmp/caddy-update-build.log 2>&1; then
   notify_failure
   exit 0
 fi
+
+# The build works again, so a later failure of this configuration is news
+# again rather than a repeat.
+rm -f /tmp/caddy-failure.notified
 
 if cmp -s /usr/bin/caddy /usr/bin/caddy.next; then
   log "Auto-update: no changes"

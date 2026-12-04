@@ -167,6 +167,14 @@ current running version, and the tail of the build log; the running binary
 is not touched. Success notifications list the previous and new
 `caddy version`, the module set, and whether the restart was confirmed.
 
+A persistently failing build is reported once per failing version/module
+combination: later cron runs with the same configuration log the failure but
+do not resend it. The next successful build resets that, so a new failure —
+including the same one after a fix — is reported again. This is what keeps a
+broken "latest" from mailing on every check; like the availability notices,
+the dedupe state lives in the container, so recreating the container can
+report the current failure once more.
+
 ```bash
 docker run --rm -p 80:80 \
   -e CADDY_VERSION=latest \

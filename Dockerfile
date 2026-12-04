@@ -30,10 +30,10 @@ RUN go install "github.com/caddyserver/xcaddy/cmd/xcaddy@${XCADDY_VERSION}"
 RUN mkdir -p /config/caddy /data/caddy /etc/caddy /usr/share/caddy \
     && chmod 1777 /config/caddy /data/caddy
 
-COPY docker-entrypoint.sh caddy-lib.sh caddy-update.sh /usr/local/bin/
+COPY scripts/docker-entrypoint.sh scripts/caddy-lib.sh scripts/caddy-update.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh /usr/local/bin/caddy-update.sh
 
-COPY Caddyfile /etc/caddy/Caddyfile
+COPY examples/Caddyfile /etc/caddy/Caddyfile
 
 EXPOSE 80 443 443/udp 2019
 

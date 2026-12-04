@@ -10,6 +10,17 @@ version/module combination without being rebuilt. For auto versions
 (`latest`/unpinned), an optional cron-driven background job rebuilds Caddy
 and gracefully restarts it when a newer build appears.
 
+## Repository layout
+
+- `Dockerfile`, `build.sh` — the image definition and its build helper.
+- `scripts/` — `docker-entrypoint.sh`, the shared `caddy-lib.sh`, and
+  `caddy-update.sh` (the cron job). These are installed into the image; they
+  run there, not from the repository.
+- `examples/` — a sample `Caddyfile` (also baked into the image as the default
+  config) and a sample JSON config.
+- `docker-compose.yml`, `.env.example` — local Compose setup.
+- `.github/workflows/` — image publishing and the xcaddy release watcher.
+
 ## Environment variables
 
 | Variable         | When read       | Default  | Meaning |
@@ -44,7 +55,7 @@ is quick. No Caddy source is compiled at this point.
 docker run --rm -p 80:80 \
   -e CADDY_VERSION=2.11.9 \
   -e CADDY_MODULES="github.com/caddy-dns/cloudflare@v0.2.1 github.com/mholt/caddy-l4" \
-  -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
+  -v "$PWD/examples/Caddyfile:/etc/caddy/Caddyfile:ro" \
   -v caddy_go_cache:/go \
   caddy-custom:local
 ```
@@ -81,11 +92,11 @@ docker run --rm -p 80:80 \
   -e CADDY_VERSION=2.11.9 \
   -e CADDY_CONFIG=/etc/caddy/caddy.json \
   -e CADDY_ADAPTER= \
-  -v "$PWD/caddy.json:/etc/caddy/caddy.json:ro" \
+  -v "$PWD/examples/caddy.json:/etc/caddy/caddy.json:ro" \
   caddy-custom:local
 ```
 
-A sample `caddy.json` is included in this directory.
+A sample `caddy.json` is included in `examples/`.
 
 For an adapter installed as a module (for example the nginx adapter), build
 the adapter in with `CADDY_MODULES` and set `CADDY_ADAPTER` to its name:
@@ -165,7 +176,7 @@ docker run --rm -p 80:80 \
   -e SMTP_PASSWORD=secret \
   -e SMTP_TO=ops@example.com \
   -e DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/... \
-  -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
+  -v "$PWD/examples/Caddyfile:/etc/caddy/Caddyfile:ro" \
   caddy-custom:local
 ```
 

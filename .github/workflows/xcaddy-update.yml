@@ -1,0 +1,163 @@
+name: Update xcaddy
+
+# Checks the Go module proxy for a new xcaddy release; when one exists, builds
+# the image with that version, smoke-tests the container, and only then pushes
+# it. Published versions are recorded as an :xcaddy-<version> tag, so later
+# runs do nothing until xcaddy itself releases again.
+on:
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild even if this xcaddy version is already published
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: xcaddy-update
+  cancel-in-progress: false
+
+env:
+  PLATFORMS: linux/amd64,linux/arm64
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve latest xcaddy version
+        id: xcaddy
+        run: |
+          version="$(curl -fsSL https://proxy.golang.org/github.com/caddyserver/xcaddy/@latest | jq -r .Version)"
+          if [ -z "$version" ] || [ "$version" = "null" ]; then
+            echo "Could not resolve the latest xcaddy version" >&2
+            exit 1
+          fi
+          echo "Latest xcaddy release: ${version}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Compute image name
+        id: image
+        run: |
+          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check whether this xcaddy version is already published
+        id: check
+        run: |
+          if [ "${{ inputs.force }}" = "true" ]; then
+            echo "Rebuild forced."
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          elif docker manifest inspect "${{ steps.image.outputs.name }}:xcaddy-${{ steps.xcaddy.outputs.version }}" >/dev/null 2>&1; then
+            echo "xcaddy ${{ steps.xcaddy.outputs.version }} is already published; nothing to do."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "xcaddy ${{ steps.xcaddy.outputs.version }} is new; building."
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Build for the runner's architecture first so it can be run here.
+      - name: Build image
+        if: steps.check.outputs.published == 'false'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: caddy-custom:test
+          build-args: |
+            XCADDY_VERSION=${{ steps.xcaddy.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The image compiles Caddy on start, so this also checks that the new
+      # xcaddy works and that Caddy serves, the updater runs, and the
+      # notification tools are present.
+      - name: Smoke test
+        if: steps.check.outputs.published == 'false'
+        env:
+          XCADDY_EXPECTED: ${{ steps.xcaddy.outputs.version }}
+        run: |
+          set -eu
+          docker run -d --name caddy-smoke -p 18080:80 \
+            -e CADDY_VERSION=latest \
+            -e CADDY_AUTO_UPDATE=1 \
+            -e CADDY_AUTO_UPDATE_CRON="0 0 1 1 *" \
+            caddy-custom:test
+
+          served=""
+          for _ in $(seq 1 60); do
+            if served="$(curl -fsS http://localhost:18080/ 2>/dev/null)"; then
+              break
+            fi
+            sleep 5
+          done
+          if [ -z "$served" ]; then
+            echo "Caddy did not serve within 5 minutes" >&2
+            docker logs caddy-smoke >&2
+            exit 1
+          fi
+          echo "Served: ${served}"
+          echo "$served" | grep -q "Hello from a custom Caddy build."
+
+          docker exec caddy-smoke caddy version
+          docker exec caddy-smoke xcaddy version | grep -qF "v${XCADDY_EXPECTED#v}"
+          docker exec caddy-smoke msmtp --version
+          docker exec caddy-smoke curl --version
+
+          # Auto-update plumbing: crond runs from the installed crontab and
+          # the supervised Caddy is alive via the pidfile.
+          docker exec caddy-smoke pgrep crond
+          docker exec caddy-smoke test -s /var/spool/cron/crontabs/root
+          docker exec caddy-smoke sh -c 'kill -0 "$(cat /tmp/caddy.pid)"'
+
+          echo "Smoke test passed."
+
+      - name: Remove smoke-test container
+        if: always()
+        run: docker rm -f caddy-smoke 2>/dev/null || true
+
+      - name: Compute image metadata
+        id: meta
+        if: steps.check.outputs.published == 'false'
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=raw,value=latest
+            type=raw,value=xcaddy-${{ steps.xcaddy.outputs.version }}
+            type=sha,prefix=sha-
+
+      - name: Push image
+        if: steps.check.outputs.published == 'false'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            XCADDY_VERSION=${{ steps.xcaddy.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

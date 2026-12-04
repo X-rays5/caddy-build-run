@@ -239,3 +239,12 @@ runs:
 
 Since version/module selection is a runtime concern, the published image is
 generic; use `-e CADDY_VERSION=... -e CADDY_MODULES=...` when running it.
+
+`.github/workflows/xcaddy-update.yml` additionally checks the Go module proxy
+daily for a new [xcaddy](https://github.com/caddyserver/xcaddy) release. When
+one appears it builds the image with that exact xcaddy version, smoke-tests
+the container (Caddy serves, the updater's crond runs, msmtp/curl are
+available), and only then pushes, tagging the result `latest`,
+`xcaddy-<version>` and `sha-<sha>`. A version that was already published as
+an `xcaddy-<version>` tag is skipped, so it only acts when xcaddy actually
+changes; `workflow_dispatch` has a `force` option to rebuild anyway.

@@ -2,6 +2,10 @@
 # One auto-update check, executed by crond. The entrypoint writes the build
 # and notification settings to /run so this job does not depend on cron's
 # environment.
+#
+# With auto versions (CADDY_VERSION=latest/empty or unpinned modules) the job
+# rebuilds Caddy and swaps the binary when the result differs. With everything
+# pinned it only checks the Go module proxy for newer releases and notifies.
 set -eu
 
 if [ -r /run/caddy-version ]; then
@@ -9,6 +13,13 @@ if [ -r /run/caddy-version ]; then
 fi
 if [ -r /run/caddy-modules ]; then
   CADDY_MODULES="$(cat /run/caddy-modules)"
+fi
+# 1 = rebuild when a newer build appears; 0 = pinned setup, only report
+# whether updates are available.
+if [ -r /run/caddy-auto-update ]; then
+  AUTO_UPDATE="$(cat /run/caddy-auto-update)"
+else
+  AUTO_UPDATE=1
 fi
 
 # cron does not inherit the image's ENV directives.
@@ -27,6 +38,11 @@ if ! flock -n 9; then
   exit 0
 fi
 
+# ---------------------------------------------------------------------------
+# Transports. Each returns 0 when sent, 2 when the channel is not configured,
+# 1 on failure.
+# ---------------------------------------------------------------------------
+
 # Invoke msmtp with the settings written by the entrypoint (one argv per line).
 send_mail() {
   [ -s /run/smtp-args ] || return 1
@@ -37,14 +53,29 @@ send_mail() {
   msmtp "$@" -t
 }
 
+send_mail_text() {
+  [ -s /run/smtp-args ] && [ -s /run/smtp-to ] || return 2
+  to="$(cat /run/smtp-to)"
+  if {
+    printf 'To: %s\n' "$to"
+    printf 'Subject: %s\n' "$1"
+    printf 'Auto-Submitted: auto-generated\n'
+    printf '\n'
+    printf '%s\n' "$2"
+  } | send_mail; then
+    return 0
+  fi
+  return 1
+}
+
 # Escape quotes, backslashes and newlines for a JSON string value.
 json_escape() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' \
     | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'
 }
 
-# POST the notification to Discord. The webhook URL is a secret, so error
-# output goes to a file instead of the log (it can contain the URL).
+# POST to Discord. The webhook URL is a secret, so error output goes to a file
+# instead of the log (it can contain the URL).
 send_discord() {
   [ -s /run/discord-webhook ] || return 1
   url="$(cat /run/discord-webhook)"
@@ -52,50 +83,23 @@ send_discord() {
     -H 'Content-Type: application/json' --data-binary @- "$url" 2>/tmp/discord-error
 }
 
-notify_mail() {
-  old_version="$1"
-  new_version="$2"
-  restarted="$3"
-
-  if [ ! -s /run/smtp-args ] || [ ! -s /run/smtp-to ]; then
-    log "Auto-update: mail notifications not configured"
+send_discord_text() {
+  [ -s /run/discord-webhook ] || return 2
+  payload="$(printf '{"content":"%s"}' "$(json_escape "$1")")"
+  if send_discord "$payload"; then
     return 0
   fi
-
-  to="$(cat /run/smtp-to)"
-  new_short="$(printf '%s' "$new_version" | cut -d' ' -f1)"
-  subject="Caddy rebuilt on $(hostname): ${new_short:-unknown}"
-
-  if {
-    printf 'To: %s\n' "$to"
-    printf 'Subject: %s\n' "$subject"
-    printf 'Auto-Submitted: auto-generated\n'
-    printf '\n'
-    printf 'Caddy was rebuilt on %s at %s.\n\n' "$(hostname)" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-    printf 'Previous version: %s\n' "${old_version:-unknown}"
-    printf 'New version:      %s\n' "${new_version:-unknown}"
-    printf 'Modules:          %s\n' "${CADDY_MODULES:-<none>}"
-    if [ "$restarted" -eq 1 ]; then
-      printf 'Restart:          Caddy restarted successfully\n'
-    else
-      printf 'Restart:          not confirmed, check the container logs\n'
-    fi
-  } | send_mail; then
-    log "Auto-update: mail notification sent"
-  else
-    log "Auto-update: failed to send mail notification"
-  fi
+  return 1
 }
 
-notify_discord() {
+# ---------------------------------------------------------------------------
+# Notifications for a completed rebuild.
+# ---------------------------------------------------------------------------
+
+notify_update() {
   old_version="$1"
   new_version="$2"
   restarted="$3"
-
-  if [ ! -s /run/discord-webhook ]; then
-    log "Auto-update: Discord notifications not configured"
-    return 0
-  fi
 
   if [ "$restarted" -eq 1 ]; then
     restart_text="Caddy restarted successfully"
@@ -103,18 +107,31 @@ notify_discord() {
     restart_text="not confirmed, check the container logs"
   fi
 
-  payload="$(printf '{"content":"**Caddy rebuilt on %s**\\nPrevious version: `%s`\\nNew version: `%s`\\nModules: `%s`\\nRestart: %s"}' \
-    "$(json_escape "$(hostname)")" \
-    "$(json_escape "${old_version:-unknown}")" \
-    "$(json_escape "${new_version:-unknown}")" \
-    "$(json_escape "${CADDY_MODULES:-<none>}")" \
-    "$restart_text")"
+  new_short="$(printf '%s' "$new_version" | cut -d' ' -f1)"
+  subject="Caddy rebuilt on $(hostname): ${new_short:-unknown}"
+  body="$(printf 'Caddy was rebuilt on %s at %s.\n\nPrevious version: %s\nNew version:      %s\nModules:          %s\nRestart:          %s' \
+    "$(hostname)" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" \
+    "${old_version:-unknown}" "${new_version:-unknown}" \
+    "${CADDY_MODULES:-<none>}" "$restart_text")"
 
-  if send_discord "$payload"; then
-    log "Auto-update: Discord notification sent"
-  else
-    log "Auto-update: failed to send Discord notification (details: /tmp/discord-error)"
-  fi
+  status=0
+  send_mail_text "$subject" "$body" || status=$?
+  case "$status" in
+    0) log "Auto-update: mail notification sent" ;;
+    1) log "Auto-update: failed to send mail notification" ;;
+    2) log "Auto-update: mail notifications not configured" ;;
+  esac
+
+  content="$(printf '**Caddy rebuilt on %s**\nPrevious version: `%s`\nNew version: `%s`\nModules: `%s`\nRestart: %s' \
+    "$(hostname)" "${old_version:-unknown}" "${new_version:-unknown}" \
+    "${CADDY_MODULES:-<none>}" "$restart_text")"
+  status=0
+  send_discord_text "$content" || status=$?
+  case "$status" in
+    0) log "Auto-update: Discord notification sent" ;;
+    1) log "Auto-update: failed to send Discord notification (details: /tmp/discord-error)" ;;
+    2) log "Auto-update: Discord notifications not configured" ;;
+  esac
 }
 
 # A failed rebuild leaves the running binary untouched, but is worth telling
@@ -125,46 +142,158 @@ notify_failure() {
   current="$(/usr/bin/caddy version 2>/dev/null | head -n 1 || true)"
   log_tail="$(tail -n 10 /tmp/caddy-update-build.log 2>/dev/null | cut -c1-200 | head -c 1200)"
 
-  if [ -s /run/smtp-args ] && [ -s /run/smtp-to ]; then
-    to="$(cat /run/smtp-to)"
-    if {
-      printf 'To: %s\n' "$to"
-      printf 'Subject: Caddy update FAILED on %s\n' "$(hostname)"
-      printf 'Auto-Submitted: auto-generated\n'
-      printf '\n'
-      printf 'Caddy could not be rebuilt on %s at %s.\n\n' "$(hostname)" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-      printf 'Requested version: %s\n' "$version"
-      printf 'Modules:           %s\n' "$modules"
-      printf 'Current binary:    %s\n\n' "${current:-unknown}"
-      printf 'Nothing was replaced; the running Caddy was not restarted.\n\n'
-      printf 'Build log (last lines):\n%s\n' "$log_tail"
-    } | send_mail; then
-      log "Auto-update: failure mail sent"
-    else
-      log "Auto-update: failed to send failure mail"
-    fi
-  else
-    log "Auto-update: mail notifications not configured"
-  fi
+  subject="Caddy update FAILED on $(hostname)"
+  body="$(printf 'Caddy could not be rebuilt on %s at %s.\n\nRequested version: %s\nModules:           %s\nCurrent binary:    %s\n\nNothing was replaced; the running Caddy was not restarted.\n\nBuild log (last lines):\n%s' \
+    "$(hostname)" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" \
+    "$version" "$modules" "${current:-unknown}" "$log_tail")"
 
-  if [ -s /run/discord-webhook ]; then
-    content="$(printf '**Caddy update FAILED on %s**\nRequested version: `%s`\nModules: `%s`\nCurrent binary: `%s`\nNothing was replaced; the running Caddy was not restarted.\nBuild log:\n```\n%s\n```' \
-      "$(hostname)" "$version" "$modules" "${current:-unknown}" "$log_tail")"
-    payload="$(printf '{"content":"%s"}' "$(json_escape "$content")")"
-    if send_discord "$payload"; then
-      log "Auto-update: failure Discord notification sent"
-    else
-      log "Auto-update: failed to send failure Discord notification (details: /tmp/discord-error)"
-    fi
-  else
-    log "Auto-update: Discord notifications not configured"
+  status=0
+  send_mail_text "$subject" "$body" || status=$?
+  case "$status" in
+    0) log "Auto-update: failure mail sent" ;;
+    1) log "Auto-update: failed to send failure mail" ;;
+    2) log "Auto-update: mail notifications not configured" ;;
+  esac
+
+  content="$(printf '**Caddy update FAILED on %s**\nRequested version: `%s`\nModules: `%s`\nCurrent binary: `%s`\nNothing was replaced; the running Caddy was not restarted.\nBuild log:\n```\n%s\n```' \
+    "$(hostname)" "$version" "$modules" "${current:-unknown}" "$log_tail")"
+  status=0
+  send_discord_text "$content" || status=$?
+  case "$status" in
+    0) log "Auto-update: failure Discord notification sent" ;;
+    1) log "Auto-update: failed to send failure Discord notification (details: /tmp/discord-error)" ;;
+    2) log "Auto-update: Discord notifications not configured" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# Notifications for pinned setups: report newer releases without rebuilding.
+# ---------------------------------------------------------------------------
+
+# Go module proxy paths use ! escapes for uppercase letters (A -> !a).
+encode_module_path() {
+  printf '%s' "$1" | awk '{
+    s = ""
+    for (i = 1; i <= length($0); i++) {
+      c = substr($0, i, 1)
+      if (c ~ /[A-Z]/) s = s "!" tolower(c)
+      else s = s c
+    }
+    print s
+  }'
+}
+
+latest_version() {
+  path="$(encode_module_path "$1")"
+  curl -fsSL --max-time 20 "https://proxy.golang.org/${path}/@latest" 2>/dev/null \
+    | sed -n 's/.*"Version":"\([^"]*\)".*/\1/p'
+}
+
+# True when the candidate is newer than the current version, using the
+# conventional vMAJOR.MINOR.PATCH ordering.
+is_version_newer() {
+  [ "$1" = "$2" ] && return 1
+  [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$2" ]
+}
+
+notify_available() {
+  updates="$1"
+
+  subject="Caddy update available on $(hostname)"
+  body="$(printf 'Update(s) available on %s at %s.\n\n%s\n\nThese versions are pinned, so Caddy was not rebuilt. Update CADDY_VERSION / CADDY_MODULES and restart the container to apply.' \
+    "$(hostname)" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" "$updates")"
+
+  sent=0
+  status=0
+  send_mail_text "$subject" "$body" || status=$?
+  case "$status" in
+    0) log "Auto-update: availability mail sent"; sent=1 ;;
+    1) log "Auto-update: failed to send availability mail" ;;
+    2) log "Auto-update: mail notifications not configured" ;;
+  esac
+
+  content="$(printf '**Caddy update available on %s**\n%s\nThese versions are pinned; nothing was rebuilt.' \
+    "$(hostname)" "$updates")"
+  status=0
+  send_discord_text "$content" || status=$?
+  case "$status" in
+    0) log "Auto-update: availability Discord notification sent"; sent=1 ;;
+    1) log "Auto-update: failed to send availability Discord notification (details: /tmp/discord-error)" ;;
+    2) log "Auto-update: Discord notifications not configured" ;;
+  esac
+
+  # Remember what was reported so the same set is not sent on every run.
+  if [ "$sent" -eq 1 ]; then
+    cp /tmp/caddy-available.txt /tmp/caddy-available.notified
   fi
 }
 
-notify_update() {
-  notify_mail "$1" "$2" "$3"
-  notify_discord "$1" "$2" "$3"
+check_available_versions() {
+  available=/tmp/caddy-available.txt
+  : >"$available"
+
+  case "${CADDY_VERSION:-latest}" in
+    ""|latest) ;;
+    *)
+      pinned="$(normalize_version "$CADDY_VERSION")"
+      case "$pinned" in
+        v[0-9]*.[0-9]*)
+          latest="$(latest_version github.com/caddyserver/caddy/v2)"
+          if [ -z "$latest" ]; then
+            log "Auto-update: could not resolve the latest Caddy version"
+          elif is_version_newer "$latest" "$pinned"; then
+            printf 'Caddy: pinned %s, latest %s\n' "$pinned" "$latest" >>"$available"
+          fi
+          ;;
+        *)
+          log "Auto-update: cannot compare Caddy version '${pinned}'; skipping"
+          ;;
+      esac
+      ;;
+  esac
+
+  for module in $(printf '%s' "${CADDY_MODULES:-}" | tr ',' ' '); do
+    case "$module" in
+      *=*) continue ;;
+      *@*) ;;
+      *) continue ;;
+    esac
+    path="${module%@*}"
+    pinned="${module##*@}"
+    case "$pinned" in
+      v[0-9]*.[0-9]*) ;;
+      *) continue ;;
+    esac
+    latest="$(latest_version "$path")"
+    if [ -z "$latest" ]; then
+      log "Auto-update: could not resolve the latest version of ${path}"
+    elif is_version_newer "$latest" "$pinned"; then
+      printf '%s: pinned %s, latest %s\n' "$path" "$pinned" "$latest" >>"$available"
+    fi
+  done
+
+  if [ ! -s "$available" ]; then
+    log "Auto-update: pinned versions are up to date"
+    rm -f /tmp/caddy-available.notified
+    return 0
+  fi
+
+  if cmp -s "$available" /tmp/caddy-available.notified 2>/dev/null; then
+    log "Auto-update: available updates were already reported"
+    return 0
+  fi
+
+  log "Auto-update: update(s) available; notifying"
+  notify_available "$(cat "$available")"
 }
+
+# ---------------------------------------------------------------------------
+
+if [ "$AUTO_UPDATE" != "1" ]; then
+  log "Auto-update: checking pinned versions for newer releases"
+  check_available_versions
+  exit 0
+fi
 
 log "Auto-update: checking for a newer build"
 if ! build_caddy /usr/bin/caddy.next >/tmp/caddy-update-build.log 2>&1; then

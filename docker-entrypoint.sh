@@ -10,6 +10,10 @@
 # CADDY_AUTO_UPDATE_CRON schedule; it swaps the binary when a rebuild differs
 # and gracefully restarts Caddy. CADDY_AUTO_UPDATE can force it on (1) or off
 # (0); the default is "auto".
+#
+# With pinned versions but notification channels configured, the same cron job
+# runs in check-only mode: it reports newer Caddy/module releases over the
+# configured channels but never rebuilds.
 set -eu
 
 . /usr/local/bin/caddy-lib.sh
@@ -39,9 +43,16 @@ auto_update_enabled() {
   esac
 }
 
+notifications_configured() {
+  { [ -n "${SMTP_HOST:-}" ] && [ -n "${SMTP_TO:-}" ]; } || [ -n "${DISCORD_WEBHOOK_URL:-}" ]
+}
+
 # Install the crontab and start BusyBox crond. Build settings are written to
-# /run because cron jobs do not inherit the container environment.
+# /run because cron jobs do not inherit the container environment. The mode
+# tells caddy-update.sh whether to rebuild (1) or only check for newer pinned
+# releases (0).
 start_cron_updater() {
+  mode="$1"
   cron="${CADDY_AUTO_UPDATE_CRON:-17 3 * * *}"
 
   # Count fields without glob-expanding the asterisks.
@@ -58,7 +69,8 @@ start_cron_updater() {
   mkdir -p /run
   printf '%s\n' "${CADDY_VERSION:-latest}" >/run/caddy-version
   printf '%s\n' "${CADDY_MODULES:-}" >/run/caddy-modules
-  chmod 600 /run/caddy-version /run/caddy-modules
+  printf '%s\n' "$mode" >/run/caddy-auto-update
+  chmod 600 /run/caddy-version /run/caddy-modules /run/caddy-auto-update
 
   crontab_dir=/var/spool/cron/crontabs
   mkdir -p "$crontab_dir"
@@ -69,7 +81,11 @@ start_cron_updater() {
   } >"$crontab_dir/root"
   chmod 600 "$crontab_dir/root"
 
-  log "Auto-update enabled (cron: ${cron})"
+  if [ "$mode" = "1" ]; then
+    log "Auto-update enabled (cron: ${cron})"
+  else
+    log "Update checks enabled for pinned versions (cron: ${cron})"
+  fi
   if ! crond -b -l 8 -c "$crontab_dir"; then
     log "Auto-update: failed to start crond"
   fi
@@ -216,10 +232,15 @@ if [ -n "$adapter" ]; then
 fi
 
 if auto_update_enabled; then
-  start_cron_updater
-  setup_mail_notifications
-  setup_discord_notifications
-  run_supervised "$@"
+  updater_mode=1
+elif notifications_configured; then
+  # Pinned versions: do not rebuild, but report newer releases.
+  updater_mode=0
 else
   exec "$@"
 fi
+
+start_cron_updater "$updater_mode"
+setup_mail_notifications
+setup_discord_notifications
+run_supervised "$@"

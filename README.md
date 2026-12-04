@@ -18,12 +18,12 @@ and gracefully restarts it when a newer build appears.
 | `CADDY_MODULES`  | container start | (empty)  | Extra modules, whitespace- or comma-separated. Pin with `@version`: `github.com/caddy-dns/cloudflare@v0.2.1`. Version is optional (`github.com/mholt/caddy-l4` = latest). |
 | `CADDY_CONFIG`   | container start | `/etc/caddy/Caddyfile` | Config file passed to the default `caddy run` command. |
 | `CADDY_ADAPTER`  | container start | `caddyfile` | Config adapter for that file. Set to an empty string to use Caddy's native JSON config (no `--adapter` flag is passed). |
-| `CADDY_AUTO_UPDATE` | container start | `auto` | Background updater: `auto` enables it only when an auto version is in use, `1` always, `0` never (see below). |
+| `CADDY_AUTO_UPDATE` | container start | `auto` | Background updater: `auto` rebuilds only when an auto version is in use, `1` always, `0` never. Pinned versions are still checked for newer releases when notifications are configured (see below). |
 | `CADDY_AUTO_UPDATE_CRON` | container start | `17 3 * * *` | Standard 5-field cron expression for the update check (container time, UTC by default). |
-| `SMTP_HOST`, `SMTP_TO` | container start | (empty) | Mail notifications for completed rebuilds. Both must be set to enable (see below). |
+| `SMTP_HOST`, `SMTP_TO` | container start | (empty) | Mail notifications for completed rebuilds and available updates. Both must be set to enable (see below). |
 | `SMTP_PORT`, `SMTP_TLS` | container start | derived | SMTP port and security: `starttls` (default, port 587), `smtps` (implicit TLS, 465), or `none` (plaintext, 25). |
 | `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | container start | (empty) | SMTP auth and sender. `SMTP_FROM` defaults to `SMTP_USER`, then `caddy@<hostname>`. |
-| `DISCORD_WEBHOOK_URL` | container start | (empty) | Discord channel webhook for completed rebuilds (see below). Treated as a secret and never logged. |
+| `DISCORD_WEBHOOK_URL` | container start | (empty) | Discord channel webhook for completed rebuilds and available updates (see below). Treated as a secret and never logged. |
 | `XCADDY_VERSION` | image build     | `latest` | xcaddy version baked into the image (via `docker build --build-arg`). |
 | `IMAGE`          | `build.sh`      | `caddy-custom:local` | Tag applied to the image. |
 
@@ -118,9 +118,18 @@ and, if they differ, atomically swaps it in and gracefully restarts Caddy
 restart policy.
 
 - `CADDY_AUTO_UPDATE=auto` (default) — update only when auto versions are used.
-- `CADDY_AUTO_UPDATE=1` — always check (a fully pinned build will report
-  "no changes").
-- `CADDY_AUTO_UPDATE=0` — disable.
+- `CADDY_AUTO_UPDATE=1` — always rebuild-check (a fully pinned build will
+  report "no changes").
+- `CADDY_AUTO_UPDATE=0` — disable automatic rebuilds.
+
+With pinned versions (`CADDY_VERSION=v2.11.9` and every module at `@version`)
+and mail or Discord notifications configured, the cron job runs in check-only
+mode instead: it asks the Go module proxy for the latest Caddy and module
+releases and sends an "update available" notification when a pinned version is
+older, without rebuilding anything. Since the pins do not change on their own,
+the same set of available updates is not reported twice — a new notification
+goes out only when a newer release appears. This also applies when
+`CADDY_AUTO_UPDATE=0`; without notifications configured nothing is scheduled.
 
 `CADDY_AUTO_UPDATE_CRON` is a standard five-field cron expression with
 minute granularity, evaluated in the container's timezone (UTC unless `TZ` is
@@ -133,6 +142,10 @@ Each check needs network access and compiles in the container; with `/go`
 persisted, unchanged builds reuse the Go cache but still take some seconds.
 
 ## Update notifications
+
+Notifications cover two cases: a rebuild that actually happened, and — for
+pinned versions — a newer release that is available but was not installed
+(see "Update availability" below).
 
 When auto-update is enabled, every completed rebuild — after the new binary
 has been swapped in and Caddy restarted — sends a notification over each
@@ -180,6 +193,26 @@ rebuild posts a message with the same details. The URL is treated as a
 secret: it is not logged, and the copy in `/run` is readable only by root.
 The post uses `curl`; on failure the log points at `/tmp/discord-error`
 (which is root-readable only) instead of echoing the URL.
+
+### Update availability (pinned versions)
+
+A fully pinned setup does not rebuild, but it can still tell you when your pins
+are stale. When `CADDY_VERSION` and every module have an explicit version and a
+notification channel is configured (mail or Discord), the cron job resolves
+`https://proxy.golang.org/<module>/@latest` for Caddy and each pinned module and
+compares the result with the pin. If a newer release exists, it sends a
+"Caddy update available on <host>" notification listing each pinned/latest pair
+(mail subject `Caddy update available on <host>`, Discord with the same
+details); nothing is downloaded, built, or restarted.
+
+- Branch names, commit SHAs, and `module=replacement` entries are not
+  comparable and are skipped.
+- The reported set is remembered for the life of the container, so repeated
+  checks do not resend the same availability message. A recreated container
+  reports once again.
+- Once you bump the pins in the environment, the next check reports nothing
+  (or only whatever is still new), and no rebuild happens unless you restart
+  the container, which always rebuilds from the current environment.
 
 ## Docker Compose
 

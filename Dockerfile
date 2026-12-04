@@ -12,7 +12,6 @@ ARG XCADDY_VERSION=latest
 ENV CGO_ENABLED=0 \
     GOTOOLCHAIN=auto \
     GOBIN=/usr/local/bin \
-    XCADDY_SKIP_CLEANUP=1 \
     XCADDY_SETCAP=1 \
     XDG_CONFIG_HOME=/config \
     XDG_DATA_HOME=/data \
@@ -30,8 +29,8 @@ RUN go install "github.com/caddyserver/xcaddy/cmd/xcaddy@${XCADDY_VERSION}"
 RUN mkdir -p /config/caddy /data/caddy /etc/caddy /usr/share/caddy \
     && chmod 1777 /config/caddy /data/caddy
 
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+COPY docker-entrypoint.sh caddy-lib.sh caddy-update.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh /usr/local/bin/caddy-update.sh
 
 COPY Caddyfile /etc/caddy/Caddyfile
 

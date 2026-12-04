@@ -6,7 +6,9 @@ toolchain and xcaddy; the entrypoint reads `CADDY_VERSION` and `CADDY_MODULES`
 from the environment, builds `/usr/bin/caddy`, then runs the container command.
 
 Because the build happens at run time, the same image can produce any
-version/module combination without being rebuilt.
+version/module combination without being rebuilt. For auto versions
+(`latest`/unpinned), an optional cron-driven background job rebuilds Caddy
+and gracefully restarts it when a newer build appears.
 
 ## Environment variables
 
@@ -16,6 +18,8 @@ version/module combination without being rebuilt.
 | `CADDY_MODULES`  | container start | (empty)  | Extra modules, whitespace- or comma-separated. Pin with `@version`: `github.com/caddy-dns/cloudflare@v0.2.1`. Version is optional (`github.com/mholt/caddy-l4` = latest). |
 | `CADDY_CONFIG`   | container start | `/etc/caddy/Caddyfile` | Config file passed to the default `caddy run` command. |
 | `CADDY_ADAPTER`  | container start | `caddyfile` | Config adapter for that file. Set to an empty string to use Caddy's native JSON config (no `--adapter` flag is passed). |
+| `CADDY_AUTO_UPDATE` | container start | `auto` | Background updater: `auto` enables it only when an auto version is in use, `1` always, `0` never (see below). |
+| `CADDY_AUTO_UPDATE_CRON` | container start | `17 3 * * *` | Standard 5-field cron expression for the update check (container time, UTC by default). |
 | `XCADDY_VERSION` | image build     | `latest` | xcaddy version baked into the image (via `docker build --build-arg`). |
 | `IMAGE`          | `build.sh`      | `caddy-custom:local` | Tag applied to the image. |
 
@@ -97,6 +101,32 @@ docker run --rm -v "$PWD/out:/out" \
   caddy-custom:local \
   sh -c 'cp /usr/bin/caddy /out/caddy'
 ```
+
+## Auto-update
+
+When an **auto version** is in use — `CADDY_VERSION` is `latest`/empty, or at
+least one module has no `@version` — the container installs a crontab and
+starts BusyBox `crond` alongside the default `caddy run` command. On the
+`CADDY_AUTO_UPDATE_CRON` schedule (default `17 3 * * *`) the job rebuilds
+Caddy with the same settings, compares the new binary with the running one,
+and, if they differ, atomically swaps it in and gracefully restarts Caddy
+(`SIGTERM`). The container itself does not restart, so updates work without a
+restart policy.
+
+- `CADDY_AUTO_UPDATE=auto` (default) — update only when auto versions are used.
+- `CADDY_AUTO_UPDATE=1` — always check (a fully pinned build will report
+  "no changes").
+- `CADDY_AUTO_UPDATE=0` — disable.
+
+`CADDY_AUTO_UPDATE_CRON` is a standard five-field cron expression with
+minute granularity, evaluated in the container's timezone (UTC unless `TZ` is
+set), e.g. `*/30 * * * *` for every 30 minutes or `17 3 * * *` for nightly.
+The check output is written to the container log.
+
+The updater only runs for the default `caddy run` command; containers started
+with an explicit command (e.g. `caddy list-modules`) just run that command.
+Each check needs network access and compiles in the container; with `/go`
+persisted, unchanged builds reuse the Go cache but still take some seconds.
 
 ## Docker Compose
 

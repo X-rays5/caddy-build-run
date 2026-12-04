@@ -23,6 +23,7 @@ and gracefully restarts it when a newer build appears.
 | `SMTP_HOST`, `SMTP_TO` | container start | (empty) | Mail notifications for completed rebuilds. Both must be set to enable (see below). |
 | `SMTP_PORT`, `SMTP_TLS` | container start | derived | SMTP port and security: `starttls` (default, port 587), `smtps` (implicit TLS, 465), or `none` (plaintext, 25). |
 | `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | container start | (empty) | SMTP auth and sender. `SMTP_FROM` defaults to `SMTP_USER`, then `caddy@<hostname>`. |
+| `DISCORD_WEBHOOK_URL` | container start | (empty) | Discord channel webhook for completed rebuilds (see below). Treated as a secret and never logged. |
 | `XCADDY_VERSION` | image build     | `latest` | xcaddy version baked into the image (via `docker build --build-arg`). |
 | `IMAGE`          | `build.sh`      | `caddy-custom:local` | Tag applied to the image. |
 
@@ -131,12 +132,13 @@ with an explicit command (e.g. `caddy list-modules`) just run that command.
 Each check needs network access and compiles in the container; with `/go`
 persisted, unchanged builds reuse the Go cache but still take some seconds.
 
-## Mail notifications
+## Update notifications
 
-Set `SMTP_HOST` and `SMTP_TO` and every completed rebuild sends one email —
-after the new binary has been swapped in and Caddy restarted. Checks that find
-no changes, and failed builds, send nothing. The message lists the previous
-and new `caddy version`, the module set, and whether the restart was confirmed.
+When auto-update is enabled, every completed rebuild — after the new binary
+has been swapped in and Caddy restarted — sends a notification over each
+configured channel. Checks that find no changes, and failed builds, send
+nothing. Notifications list the previous and new `caddy version`, the module
+set, and whether the restart was confirmed.
 
 ```bash
 docker run --rm -p 80:80 \
@@ -146,9 +148,17 @@ docker run --rm -p 80:80 \
   -e SMTP_USER=caddy@example.com \
   -e SMTP_PASSWORD=secret \
   -e SMTP_TO=ops@example.com \
+  -e DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/... \
   -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
   caddy-custom:local
 ```
+
+Delivery is best-effort: a failed send is logged, but does not affect the
+update.
+
+### Mail (SMTP)
+
+Set `SMTP_HOST` and `SMTP_TO` to enable email.
 
 - `SMTP_TLS` (default `starttls`) picks the port automatically when
   `SMTP_PORT` is unset: `starttls` → 587, `smtps` (implicit TLS) → 465,
@@ -157,9 +167,16 @@ docker run --rm -p 80:80 \
   that do not require it.
 - `SMTP_FROM` sets the envelope/From sender (default: `SMTP_USER`, else
   `caddy@<hostname>`). `SMTP_TO` accepts a comma-separated recipient list.
-- Delivery is best-effort: a failed send is logged, but does not affect the
-  update. Settings are written to `/run` for the cron job; the password never
-  appears in the process list.
+- Settings are written to `/run` for the cron job; the password never appears
+  in the process list.
+
+### Discord webhook
+
+Set `DISCORD_WEBHOOK_URL` to a Discord channel webhook URL and each completed
+rebuild posts a message with the same details. The URL is treated as a
+secret: it is not logged, and the copy in `/run` is readable only by root.
+The post uses `curl`; on failure the log points at `/tmp/discord-error`
+(which is root-readable only) instead of echoing the URL.
 
 ## Docker Compose
 

@@ -25,6 +25,8 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       SMTP_TO: ${SMTP_TO:-}
       SMTP_TLS: ${SMTP_TLS:-starttls}
+      # Discord webhook for completed rebuilds.
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
     ports:
       - "80:80"
       - "443:443"

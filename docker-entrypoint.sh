@@ -143,6 +143,20 @@ setup_mail_notifications() {
   log "Mail notifications enabled (${SMTP_HOST}:${port}, to ${SMTP_TO})"
 }
 
+# Store the webhook URL where the cron job can read it. It is not logged and
+# the file is only readable by root.
+setup_discord_notifications() {
+  if [ -z "${DISCORD_WEBHOOK_URL:-}" ]; then
+    log "Discord notifications disabled (set DISCORD_WEBHOOK_URL to enable)"
+    return 0
+  fi
+
+  mkdir -p /run
+  printf '%s\n' "$DISCORD_WEBHOOK_URL" >/run/discord-webhook
+  chmod 600 /run/discord-webhook
+  log "Discord notifications enabled"
+}
+
 # Run the command as a child so the updater can restart it. Exits when the
 # child exits, unless the restart was requested by the updater.
 run_supervised() {
@@ -204,6 +218,7 @@ fi
 if auto_update_enabled; then
   start_cron_updater
   setup_mail_notifications
+  setup_discord_notifications
   run_supervised "$@"
 else
   exec "$@"

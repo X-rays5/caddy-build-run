@@ -1,6 +1,7 @@
 #!/bin/sh
 # One auto-update check, executed by crond. The entrypoint writes the build
-# and mail settings to /run so this job does not depend on cron's environment.
+# and notification settings to /run so this job does not depend on cron's
+# environment.
 set -eu
 
 if [ -r /run/caddy-version ]; then
@@ -36,7 +37,21 @@ send_mail() {
   msmtp "$@" -t
 }
 
-notify_update() {
+# Escape quotes and backslashes for a JSON string value.
+json_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+# POST the notification to Discord. The webhook URL is a secret, so error
+# output goes to a file instead of the log (it can contain the URL).
+send_discord() {
+  [ -s /run/discord-webhook ] || return 1
+  url="$(cat /run/discord-webhook)"
+  printf '%s' "$1" | curl -fsS --max-time 20 -o /dev/null \
+    -H 'Content-Type: application/json' --data-binary @- "$url" 2>/tmp/discord-error
+}
+
+notify_mail() {
   old_version="$1"
   new_version="$2"
   restarted="$3"
@@ -69,6 +84,41 @@ notify_update() {
   else
     log "Auto-update: failed to send mail notification"
   fi
+}
+
+notify_discord() {
+  old_version="$1"
+  new_version="$2"
+  restarted="$3"
+
+  if [ ! -s /run/discord-webhook ]; then
+    log "Auto-update: Discord notifications not configured"
+    return 0
+  fi
+
+  if [ "$restarted" -eq 1 ]; then
+    restart_text="Caddy restarted successfully"
+  else
+    restart_text="not confirmed, check the container logs"
+  fi
+
+  payload="$(printf '{"content":"**Caddy rebuilt on %s**\\nPrevious version: `%s`\\nNew version: `%s`\\nModules: `%s`\\nRestart: %s"}' \
+    "$(json_escape "$(hostname)")" \
+    "$(json_escape "${old_version:-unknown}")" \
+    "$(json_escape "${new_version:-unknown}")" \
+    "$(json_escape "${CADDY_MODULES:-<none>}")" \
+    "$restart_text")"
+
+  if send_discord "$payload"; then
+    log "Auto-update: Discord notification sent"
+  else
+    log "Auto-update: failed to send Discord notification (details: /tmp/discord-error)"
+  fi
+}
+
+notify_update() {
+  notify_mail "$1" "$2" "$3"
+  notify_discord "$1" "$2" "$3"
 }
 
 log "Auto-update: checking for a newer build"

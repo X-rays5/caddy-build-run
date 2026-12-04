@@ -37,9 +37,10 @@ send_mail() {
   msmtp "$@" -t
 }
 
-# Escape quotes and backslashes for a JSON string value.
+# Escape quotes, backslashes and newlines for a JSON string value.
 json_escape() {
-  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' \
+    | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'
 }
 
 # POST the notification to Discord. The webhook URL is a secret, so error
@@ -116,6 +117,50 @@ notify_discord() {
   fi
 }
 
+# A failed rebuild leaves the running binary untouched, but is worth telling
+# someone about; include the tail of the build log.
+notify_failure() {
+  version="${CADDY_VERSION:-latest}"
+  modules="${CADDY_MODULES:-<none>}"
+  current="$(/usr/bin/caddy version 2>/dev/null | head -n 1 || true)"
+  log_tail="$(tail -n 10 /tmp/caddy-update-build.log 2>/dev/null | cut -c1-200 | head -c 1200)"
+
+  if [ -s /run/smtp-args ] && [ -s /run/smtp-to ]; then
+    to="$(cat /run/smtp-to)"
+    if {
+      printf 'To: %s\n' "$to"
+      printf 'Subject: Caddy update FAILED on %s\n' "$(hostname)"
+      printf 'Auto-Submitted: auto-generated\n'
+      printf '\n'
+      printf 'Caddy could not be rebuilt on %s at %s.\n\n' "$(hostname)" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+      printf 'Requested version: %s\n' "$version"
+      printf 'Modules:           %s\n' "$modules"
+      printf 'Current binary:    %s\n\n' "${current:-unknown}"
+      printf 'Nothing was replaced; the running Caddy was not restarted.\n\n'
+      printf 'Build log (last lines):\n%s\n' "$log_tail"
+    } | send_mail; then
+      log "Auto-update: failure mail sent"
+    else
+      log "Auto-update: failed to send failure mail"
+    fi
+  else
+    log "Auto-update: mail notifications not configured"
+  fi
+
+  if [ -s /run/discord-webhook ]; then
+    content="$(printf '**Caddy update FAILED on %s**\nRequested version: `%s`\nModules: `%s`\nCurrent binary: `%s`\nNothing was replaced; the running Caddy was not restarted.\nBuild log:\n```\n%s\n```' \
+      "$(hostname)" "$version" "$modules" "${current:-unknown}" "$log_tail")"
+    payload="$(printf '{"content":"%s"}' "$(json_escape "$content")")"
+    if send_discord "$payload"; then
+      log "Auto-update: failure Discord notification sent"
+    else
+      log "Auto-update: failed to send failure Discord notification (details: /tmp/discord-error)"
+    fi
+  else
+    log "Auto-update: Discord notifications not configured"
+  fi
+}
+
 notify_update() {
   notify_mail "$1" "$2" "$3"
   notify_discord "$1" "$2" "$3"
@@ -125,6 +170,7 @@ log "Auto-update: checking for a newer build"
 if ! build_caddy /usr/bin/caddy.next >/tmp/caddy-update-build.log 2>&1; then
   log "Auto-update: build failed; keeping current binary (log: /tmp/caddy-update-build.log)"
   rm -f /usr/bin/caddy.next
+  notify_failure
   exit 0
 fi
 

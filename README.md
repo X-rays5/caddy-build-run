@@ -136,9 +136,12 @@ persisted, unchanged builds reuse the Go cache but still take some seconds.
 
 When auto-update is enabled, every completed rebuild — after the new binary
 has been swapped in and Caddy restarted — sends a notification over each
-configured channel. Checks that find no changes, and failed builds, send
-nothing. Notifications list the previous and new `caddy version`, the module
-set, and whether the restart was confirmed.
+configured channel. Checks that find no changes send nothing. If the rebuild
+fails, a failure notification goes out on the same channels instead (mail
+subject "Caddy update FAILED on <host>"), with the requested version, the
+current running version, and the tail of the build log; the running binary
+is not touched. Success notifications list the previous and new
+`caddy version`, the module set, and whether the restart was confirmed.
 
 ```bash
 docker run --rm -p 80:80 \

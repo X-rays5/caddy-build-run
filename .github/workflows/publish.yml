@@ -32,7 +32,9 @@ jobs:
       packages: write
 
     steps:
-      - uses: actions/checkout@v4
+      # v6.0.3+ initializes the repository with the server's object format,
+      # which this repo needs (it is a SHA-256 repository).
+      - uses: actions/checkout@v7
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3

@@ -31,7 +31,9 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v4
+      # v6.0.3+ initializes the repository with the server's object format,
+      # which this repo needs (it is a SHA-256 repository).
+      - uses: actions/checkout@v7
 
       - name: Resolve latest xcaddy version
         id: xcaddy

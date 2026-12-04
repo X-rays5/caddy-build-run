@@ -1,0 +1,5 @@
+# Mounted into the container at /etc/caddy/Caddyfile by docker-compose.yml.
+# Port 80 inside the container; see the port mappings in docker-compose.yml.
+:80 {
+	respond "Hello from a custom Caddy build."
+}

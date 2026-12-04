@@ -1,0 +1,21 @@
+{
+  "apps": {
+    "http": {
+      "servers": {
+        "srv0": {
+          "listen": [":80"],
+          "routes": [
+            {
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "body": "Hello from a custom Caddy build (JSON config).\n"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

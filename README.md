@@ -1,0 +1,158 @@
+# Caddy runtime-builder image
+
+One image that compiles Caddy **when the container starts**, using
+[xcaddy](https://github.com/caddyserver/xcaddy). The image contains the Go
+toolchain and xcaddy; the entrypoint reads `CADDY_VERSION` and `CADDY_MODULES`
+from the environment, builds `/usr/bin/caddy`, then runs the container command.
+
+Because the build happens at run time, the same image can produce any
+version/module combination without being rebuilt.
+
+## Environment variables
+
+| Variable         | When read       | Default  | Meaning |
+|------------------|-----------------|----------|---------|
+| `CADDY_VERSION`  | container start | `latest` | Caddy version: `2.11.9`, `v2.11.9`, a branch, a commit SHA, or `latest`. |
+| `CADDY_MODULES`  | container start | (empty)  | Extra modules, whitespace- or comma-separated. Pin with `@version`: `github.com/caddy-dns/cloudflare@v0.2.1`. Version is optional (`github.com/mholt/caddy-l4` = latest). |
+| `CADDY_CONFIG`   | container start | `/etc/caddy/Caddyfile` | Config file passed to the default `caddy run` command. |
+| `CADDY_ADAPTER`  | container start | `caddyfile` | Config adapter for that file. Set to an empty string to use Caddy's native JSON config (no `--adapter` flag is passed). |
+| `XCADDY_VERSION` | image build     | `latest` | xcaddy version baked into the image (via `docker build --build-arg`). |
+| `IMAGE`          | `build.sh`      | `caddy-custom:local` | Tag applied to the image. |
+
+## Build the image
+
+```bash
+./build.sh
+# or
+docker build -t caddy-custom:local .
+```
+
+The image build only installs Go, git, libcap/xcaddy and the entrypoint, so it
+is quick. No Caddy source is compiled at this point.
+
+## Run a custom build
+
+```bash
+docker run --rm -p 80:80 \
+  -e CADDY_VERSION=2.11.9 \
+  -e CADDY_MODULES="github.com/caddy-dns/cloudflare@v0.2.1 github.com/mholt/caddy-l4" \
+  -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
+  -v caddy_go_cache:/go \
+  caddy-custom:local
+```
+
+On start you will see the requested version/modules in the log followed by the
+xcaddy compile output; then Caddy runs with the mounted Caddyfile.
+
+Inspect what was compiled without serving:
+
+```bash
+docker run --rm \
+  -e CADDY_VERSION=v2.11.9 \
+  -e CADDY_MODULES="github.com/mholt/caddy-l4" \
+  caddy-custom:local caddy list-modules
+```
+
+The entrypoint execs the command you pass, so `caddy version`,
+`caddy list-modules`, `sh`, etc. all work as the container command. With no
+command it runs:
+
+```
+caddy run --config "$CADDY_CONFIG" --adapter "$CADDY_ADAPTER"
+```
+
+## JSON config or a custom adapter
+
+`CADDY_CONFIG` defaults to `/etc/caddy/Caddyfile` and `CADDY_ADAPTER` to
+`caddyfile`. To use Caddy's native JSON config, point `CADDY_CONFIG` at the
+JSON file and set `CADDY_ADAPTER` to an empty string — no `--adapter` flag is
+passed in that case:
+
+```bash
+docker run --rm -p 80:80 \
+  -e CADDY_VERSION=2.11.9 \
+  -e CADDY_CONFIG=/etc/caddy/caddy.json \
+  -e CADDY_ADAPTER= \
+  -v "$PWD/caddy.json:/etc/caddy/caddy.json:ro" \
+  caddy-custom:local
+```
+
+A sample `caddy.json` is included in this directory.
+
+For an adapter installed as a module (for example the nginx adapter), build
+the adapter in with `CADDY_MODULES` and set `CADDY_ADAPTER` to its name:
+
+```bash
+-e CADDY_MODULES="github.com/caddyserver/nginx-adapter" \
+-e CADDY_ADAPTER=nginx
+```
+
+### Extract just the binary
+
+```bash
+mkdir -p out
+docker run --rm -v "$PWD/out:/out" \
+  -e CADDY_VERSION=2.11.9 \
+  -e CADDY_MODULES="github.com/caddy-dns/cloudflare@v0.2.1" \
+  caddy-custom:local \
+  sh -c 'cp /usr/bin/caddy /out/caddy'
+```
+
+## Docker Compose
+
+```bash
+cp .env.example .env    # edit CADDY_VERSION / CADDY_MODULES
+docker compose up -d
+```
+
+Environment variables are read at container start, so changing `.env` and
+running `docker compose up -d` recreates the container and rebuilds Caddy with
+the new combination. `--build` is only needed when changing the image itself
+(e.g. `XCADDY_VERSION`). For JSON, set `CADDY_CONFIG=/etc/caddy/caddy.json` and
+`CADDY_ADAPTER=` (empty) in `.env`; Compose's `${CADDY_ADAPTER-caddyfile}`
+default preserves the explicit empty value.
+
+The compose file persists `/go` in a named volume so Go module and build
+caches survive restarts; repeat starts with the same combination are much
+faster.
+
+## Module syntax
+
+Each entry becomes one `xcaddy build --with <entry>`:
+
+- `github.com/caddy-dns/cloudflare` — latest version
+- `github.com/caddy-dns/cloudflare@v0.2.1` — pinned tag, branch, or commit
+- `github.com/example/module=../local/module` — local replacement
+
+Commas or whitespace both separate entries:
+
+```bash
+CADDY_MODULES="github.com/caddy-dns/cloudflare@v0.2.1,github.com/mholt/caddy-l4@v0.2.0"
+```
+
+## Notes
+
+- Every start compiles Caddy. The first build for a combination needs network
+  access to download modules; later builds reuse the Go cache if `/go` is
+  persisted. Expect the initial start to take a few minutes.
+- `GOTOOLCHAIN=auto` is set, so a Caddy version needing a newer Go than the
+  image provides downloads the right toolchain automatically.
+- The container runs as root by default, which is required for `setcap`.
+  xcaddy applies `cap_net_bind_service` so the binary can bind 80/443 even if
+  you later run Caddy as a non-root user.
+- The build writes to `/usr/bin` inside the container, so `--read-only`
+  containers are not supported.
+
+## Publishing (GitHub Actions)
+
+`.github/workflows/publish.yml` publishes the image to GHCR with tags
+`latest`, `nightly`, `nightly-<date>`, `sha-<sha>` and the git tag name. It
+runs:
+
+- nightly at 03:17 UTC (picks up new xcaddy/base image),
+- on pushes to `main`/`master`,
+- on `v*` tag pushes,
+- manually via `workflow_dispatch` (optionally pinning `XCADDY_VERSION`).
+
+Since version/module selection is a runtime concern, the published image is
+generic; use `-e CADDY_VERSION=... -e CADDY_MODULES=...` when running it.

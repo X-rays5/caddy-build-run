@@ -287,6 +287,10 @@ one appears it builds the image with that exact xcaddy version, smoke-tests
 the container natively on both architectures (Caddy serves, the updater's
 crond runs, msmtp/curl are available), and only then publishes the
 multi-arch manifest, tagging the result `latest`, `xcaddy-<version>` and
-`sha-<sha>`. A version that was already published as
-an `xcaddy-<version>` tag is skipped, so it only acts when xcaddy actually
-changes; `workflow_dispatch` has a `force` option to rebuild anyway.
+`sha-<sha>`, plus partial-version aliases: `v0.4.7` also publishes
+`xcaddy-v0` and `xcaddy-v0.4`. The aliases move to each new release; if an
+alias already exists it is simply replaced. A version that was already
+published as an `xcaddy-<version>` tag is skipped, so it only acts when xcaddy
+actually changes; in that case a cheap retag job still points the aliases at
+the existing manifest, so they are created even when the alias scheme is newer
+than the release. `workflow_dispatch` has a `force` option to rebuild anyway.

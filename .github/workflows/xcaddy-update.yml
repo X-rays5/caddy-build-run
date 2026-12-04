@@ -5,6 +5,10 @@ name: Update xcaddy
 # only then publishes the multi-arch manifest. Published versions are recorded
 # as an :xcaddy-<version> tag, so later runs do nothing until xcaddy itself
 # releases again.
+#
+# Each release also gets partial-version aliases: xcaddy-v0.4.7 publishes
+# xcaddy-v0 and xcaddy-v0.4 alongside it. Aliases move with each release and
+# a colliding tag is simply overwritten.
 on:
   schedule:
     - cron: "43 4 * * *"
@@ -32,6 +36,7 @@ jobs:
       published: ${{ steps.check.outputs.published }}
       tags: ${{ steps.meta.outputs.tags }}
       labels: ${{ steps.meta.outputs.labels }}
+      partial_tags: ${{ steps.versions.outputs.partial_tags }}
     steps:
       - name: Resolve latest xcaddy version
         id: xcaddy
@@ -43,6 +48,30 @@ jobs:
           fi
           echo "Latest xcaddy release: ${version}"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      # Partial-version aliases: v0.4.7 also publishes xcaddy-v0 and
+      # xcaddy-v0.4. The aliases move with each release; an existing tag is
+      # simply replaced.
+      - name: Compute partial version tags
+        id: versions
+        run: |
+          base="${{ steps.xcaddy.outputs.version }}"
+          base="${base#v}"
+          base="${base%%-*}"
+          major="${base%%.*}"
+          minor="${base#*.}"
+          minor="${minor%%.*}"
+          {
+            echo "major_tag=xcaddy-v${major}"
+            if [ "$minor" != "$base" ]; then
+              echo "minor_tag=xcaddy-v${major}.${minor}"
+              echo "partial_tags=xcaddy-v${major} xcaddy-v${major}.${minor}"
+            else
+              echo "minor_tag="
+              echo "partial_tags=xcaddy-v${major}"
+            fi
+          } >> "$GITHUB_OUTPUT"
+          echo "Partial version tags computed for ${{ steps.xcaddy.outputs.version }}"
 
       - name: Compute image name
         id: image
@@ -57,6 +86,8 @@ jobs:
           tags: |
             type=raw,value=latest
             type=raw,value=xcaddy-${{ steps.xcaddy.outputs.version }}
+            type=raw,value=${{ steps.versions.outputs.major_tag }}
+            type=raw,value=${{ steps.versions.outputs.minor_tag }},enable=${{ steps.versions.outputs.minor_tag != '' }}
             type=sha,prefix=sha-
 
       - uses: docker/login-action@v4
@@ -216,3 +247,31 @@ jobs:
             set -- "$@" "${IMAGE}@sha256:$(basename "$digest")"
           done
           docker buildx imagetools create "$@"
+
+  # When this exact xcaddy version is already published, the build is skipped,
+  # but the partial-version aliases may still be missing (for example when the
+  # alias scheme is newer than the release). Retagging the existing manifest is
+  # cheap and replaces any previous target of the alias.
+  retag:
+    needs: prepare
+    if: needs.prepare.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Point partial version tags at the published image
+        env:
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PARTIAL_TAGS: ${{ needs.prepare.outputs.partial_tags }}
+        run: |
+          set -eu
+          set --
+          for tag in $PARTIAL_TAGS; do
+            set -- "$@" -t "$tag"
+          done
+          docker buildx imagetools create "$@" "${IMAGE}:xcaddy-${VERSION}"

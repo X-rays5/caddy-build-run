@@ -75,6 +75,74 @@ start_cron_updater() {
   fi
 }
 
+# Write msmtp command-line settings for the cron job (which does not inherit
+# the container environment). One argument per line; the password goes to a
+# separate file so it never appears in the process list or argv.
+setup_mail_notifications() {
+  if [ -z "${SMTP_HOST:-}" ] || [ -z "${SMTP_TO:-}" ]; then
+    log "Mail notifications disabled (set SMTP_HOST and SMTP_TO to enable)"
+    return 0
+  fi
+
+  tls="${SMTP_TLS:-starttls}"
+  case "$tls" in
+    starttls|on|true|yes)
+      port="${SMTP_PORT:-587}"; tls_on=1; starttls_on=1 ;;
+    smtps|implicit|ssl|tls)
+      port="${SMTP_PORT:-465}"; tls_on=1; starttls_on=0 ;;
+    none|off|false|no|plain)
+      port="${SMTP_PORT:-25}"; tls_on=0; starttls_on=0 ;;
+    *)
+      log "Ignoring invalid SMTP_TLS='${tls}'; using starttls"
+      port="${SMTP_PORT:-587}"; tls_on=1; starttls_on=1 ;;
+  esac
+
+  from="${SMTP_FROM:-${SMTP_USER:-caddy@$(hostname)}}"
+
+  mkdir -p /run
+  {
+    printf '%s\n' "--host=${SMTP_HOST}"
+    printf '%s\n' "--port=${port}"
+    printf '%s\n' "--timeout=20"
+    printf '%s\n' "--from=${from}"
+    printf '%s\n' "--set-from-header=on"
+    if [ "$tls_on" -eq 1 ]; then
+      printf '%s\n' "--tls=on"
+      if [ "$starttls_on" -eq 1 ]; then
+        printf '%s\n' "--tls-starttls=on"
+      else
+        printf '%s\n' "--tls-starttls=off"
+      fi
+      printf '%s\n' "--tls-trust-file=/etc/ssl/certs/ca-certificates.crt"
+    else
+      printf '%s\n' "--tls=off"
+    fi
+    if [ -n "${SMTP_USER:-}" ]; then
+      printf '%s\n' "--auth=on"
+      printf '%s\n' "--user=${SMTP_USER}"
+      printf '%s\n' "--passwordeval=cat /run/smtp-password"
+    else
+      printf '%s\n' "--auth=off"
+    fi
+  } >/run/smtp-args
+  chmod 600 /run/smtp-args
+
+  printf '%s\n' "$SMTP_TO" >/run/smtp-to
+  chmod 600 /run/smtp-to
+
+  if [ -n "${SMTP_USER:-}" ]; then
+    printf '%s' "${SMTP_PASSWORD:-}" >/run/smtp-password
+    chmod 600 /run/smtp-password
+    if [ -z "${SMTP_PASSWORD:-}" ]; then
+      log "Warning: SMTP_USER is set but SMTP_PASSWORD is empty"
+    fi
+  else
+    rm -f /run/smtp-password
+  fi
+
+  log "Mail notifications enabled (${SMTP_HOST}:${port}, to ${SMTP_TO})"
+}
+
 # Run the command as a child so the updater can restart it. Exits when the
 # child exits, unless the restart was requested by the updater.
 run_supervised() {
@@ -135,6 +203,7 @@ fi
 
 if auto_update_enabled; then
   start_cron_updater
+  setup_mail_notifications
   run_supervised "$@"
 else
   exec "$@"

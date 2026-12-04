@@ -1,6 +1,6 @@
 #!/bin/sh
 # One auto-update check, executed by crond. The entrypoint writes the build
-# settings to /run so this job does not depend on cron's environment.
+# and mail settings to /run so this job does not depend on cron's environment.
 set -eu
 
 if [ -r /run/caddy-version ]; then
@@ -19,6 +19,58 @@ fi
 
 . /usr/local/bin/caddy-lib.sh
 
+# Do not let a slow check overlap the next cron run.
+exec 9>/tmp/caddy-update.lock
+if ! flock -n 9; then
+  log "Auto-update: previous check still running; skipping"
+  exit 0
+fi
+
+# Invoke msmtp with the settings written by the entrypoint (one argv per line).
+send_mail() {
+  [ -s /run/smtp-args ] || return 1
+  set --
+  while IFS= read -r arg; do
+    set -- "$@" "$arg"
+  done </run/smtp-args
+  msmtp "$@" -t
+}
+
+notify_update() {
+  old_version="$1"
+  new_version="$2"
+  restarted="$3"
+
+  if [ ! -s /run/smtp-args ] || [ ! -s /run/smtp-to ]; then
+    log "Auto-update: mail notifications not configured"
+    return 0
+  fi
+
+  to="$(cat /run/smtp-to)"
+  new_short="$(printf '%s' "$new_version" | cut -d' ' -f1)"
+  subject="Caddy rebuilt on $(hostname): ${new_short:-unknown}"
+
+  if {
+    printf 'To: %s\n' "$to"
+    printf 'Subject: %s\n' "$subject"
+    printf 'Auto-Submitted: auto-generated\n'
+    printf '\n'
+    printf 'Caddy was rebuilt on %s at %s.\n\n' "$(hostname)" "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+    printf 'Previous version: %s\n' "${old_version:-unknown}"
+    printf 'New version:      %s\n' "${new_version:-unknown}"
+    printf 'Modules:          %s\n' "${CADDY_MODULES:-<none>}"
+    if [ "$restarted" -eq 1 ]; then
+      printf 'Restart:          Caddy restarted successfully\n'
+    else
+      printf 'Restart:          not confirmed, check the container logs\n'
+    fi
+  } | send_mail; then
+    log "Auto-update: mail notification sent"
+  else
+    log "Auto-update: failed to send mail notification"
+  fi
+}
+
 log "Auto-update: checking for a newer build"
 if ! build_caddy /usr/bin/caddy.next >/tmp/caddy-update-build.log 2>&1; then
   log "Auto-update: build failed; keeping current binary (log: /tmp/caddy-update-build.log)"
@@ -32,11 +84,36 @@ if cmp -s /usr/bin/caddy /usr/bin/caddy.next; then
   exit 0
 fi
 
+old_version="$(/usr/bin/caddy version 2>/dev/null | head -n 1 || true)"
+
 log "Auto-update: new build detected; replacing binary and restarting Caddy"
 # Same directory, so this rename is atomic and keeps file capabilities.
 mv -f /usr/bin/caddy.next /usr/bin/caddy
+new_version="$(/usr/bin/caddy version 2>/dev/null | head -n 1 || true)"
+
+old_pid="$(cat /tmp/caddy.pid 2>/dev/null || true)"
 : >/tmp/.caddy-restart-requested
-pid="$(cat /tmp/caddy.pid 2>/dev/null || true)"
-if [ -n "$pid" ]; then
-  kill -TERM "$pid" 2>/dev/null || true
+if [ -n "$old_pid" ]; then
+  kill -TERM "$old_pid" 2>/dev/null || true
 fi
+
+# Wait for the supervisor to start the new binary.
+restarted=0
+i=0
+while [ "$i" -lt 60 ]; do
+  new_pid="$(cat /tmp/caddy.pid 2>/dev/null || true)"
+  if [ -n "$new_pid" ] && [ "$new_pid" != "$old_pid" ] && kill -0 "$new_pid" 2>/dev/null; then
+    restarted=1
+    break
+  fi
+  sleep 1
+  i=$((i + 1))
+done
+
+if [ "$restarted" -eq 1 ]; then
+  log "Auto-update: Caddy restarted successfully, now running ${new_version:-unknown}"
+else
+  log "Auto-update: restart not confirmed within 60s"
+fi
+
+notify_update "$old_version" "$new_version" "$restarted"

@@ -20,6 +20,9 @@ and gracefully restarts it when a newer build appears.
 | `CADDY_ADAPTER`  | container start | `caddyfile` | Config adapter for that file. Set to an empty string to use Caddy's native JSON config (no `--adapter` flag is passed). |
 | `CADDY_AUTO_UPDATE` | container start | `auto` | Background updater: `auto` enables it only when an auto version is in use, `1` always, `0` never (see below). |
 | `CADDY_AUTO_UPDATE_CRON` | container start | `17 3 * * *` | Standard 5-field cron expression for the update check (container time, UTC by default). |
+| `SMTP_HOST`, `SMTP_TO` | container start | (empty) | Mail notifications for completed rebuilds. Both must be set to enable (see below). |
+| `SMTP_PORT`, `SMTP_TLS` | container start | derived | SMTP port and security: `starttls` (default, port 587), `smtps` (implicit TLS, 465), or `none` (plaintext, 25). |
+| `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | container start | (empty) | SMTP auth and sender. `SMTP_FROM` defaults to `SMTP_USER`, then `caddy@<hostname>`. |
 | `XCADDY_VERSION` | image build     | `latest` | xcaddy version baked into the image (via `docker build --build-arg`). |
 | `IMAGE`          | `build.sh`      | `caddy-custom:local` | Tag applied to the image. |
 
@@ -128,6 +131,36 @@ with an explicit command (e.g. `caddy list-modules`) just run that command.
 Each check needs network access and compiles in the container; with `/go`
 persisted, unchanged builds reuse the Go cache but still take some seconds.
 
+## Mail notifications
+
+Set `SMTP_HOST` and `SMTP_TO` and every completed rebuild sends one email —
+after the new binary has been swapped in and Caddy restarted. Checks that find
+no changes, and failed builds, send nothing. The message lists the previous
+and new `caddy version`, the module set, and whether the restart was confirmed.
+
+```bash
+docker run --rm -p 80:80 \
+  -e CADDY_VERSION=latest \
+  -e CADDY_AUTO_UPDATE=1 \
+  -e SMTP_HOST=smtp.example.com \
+  -e SMTP_USER=caddy@example.com \
+  -e SMTP_PASSWORD=secret \
+  -e SMTP_TO=ops@example.com \
+  -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
+  caddy-custom:local
+```
+
+- `SMTP_TLS` (default `starttls`) picks the port automatically when
+  `SMTP_PORT` is unset: `starttls` → 587, `smtps` (implicit TLS) → 465,
+  `none` → 25. Use `none` for a local relay or a test sink such as Mailpit.
+- `SMTP_USER`/`SMTP_PASSWORD` enable authentication; omit both for relays
+  that do not require it.
+- `SMTP_FROM` sets the envelope/From sender (default: `SMTP_USER`, else
+  `caddy@<hostname>`). `SMTP_TO` accepts a comma-separated recipient list.
+- Delivery is best-effort: a failed send is logged, but does not affect the
+  update. Settings are written to `/run` for the cron job; the password never
+  appears in the process list.
+
 ## Docker Compose
 
 ```bash
@@ -166,7 +199,10 @@ CADDY_MODULES="github.com/caddy-dns/cloudflare@v0.2.1,github.com/mholt/caddy-l4@
   access to download modules; later builds reuse the Go cache if `/go` is
   persisted. Expect the initial start to take a few minutes.
 - `GOTOOLCHAIN=auto` is set, so a Caddy version needing a newer Go than the
-  image provides downloads the right toolchain automatically.
+  image provides downloads the right toolchain automatically. The reverse is
+  not automatic: the image ships the current Go, and very old Caddy releases
+  may not build or run with it (for example v2.9.1 panics at startup with
+  Go 1.27). Pin a release that supports the image's toolchain.
 - The container runs as root by default, which is required for `setcap`.
   xcaddy applies `cap_net_bind_service` so the binary can bind 80/443 even if
   you later run Caddy as a non-root user.

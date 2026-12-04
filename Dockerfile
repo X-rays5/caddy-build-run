@@ -21,7 +21,7 @@ ENV CGO_ENABLED=0 \
 # git is needed to resolve branches/commits; libcap provides setcap (xcaddy
 # uses it so the binary can bind ports 80/443 as a non-root user); mailcap is
 # used by Caddy for MIME type detection.
-RUN apk add --no-cache ca-certificates git libcap mailcap
+RUN apk add --no-cache ca-certificates git libcap mailcap msmtp
 
 RUN go install "github.com/caddyserver/xcaddy/cmd/xcaddy@${XCADDY_VERSION}"
 

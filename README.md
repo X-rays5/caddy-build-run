@@ -4,6 +4,9 @@ One image that compiles Caddy **when the container starts**, using
 [xcaddy](https://github.com/caddyserver/xcaddy). The image contains the Go
 toolchain and xcaddy; the entrypoint reads `CADDY_VERSION` and `CADDY_MODULES`
 from the environment, builds `/usr/bin/caddy`, then runs the container command.
+The final image is [distroless](https://github.com/GoogleContainerTools/distroless)
+(Debian 13, trixie): no package manager and no distro shell, only the toolchain
+and utilities the runtime build and Caddy itself need.
 
 Because the build happens at run time, the same image can produce any
 version/module combination without being rebuilt. For auto versions
@@ -46,8 +49,10 @@ and gracefully restarts it when a newer build appears.
 docker build -t caddy-custom:local .
 ```
 
-The image build only installs Go, git, libcap/xcaddy and the entrypoint, so it
-is quick. No Caddy source is compiled at this point.
+The image build installs the Go toolchain, xcaddy, git, libcap, msmtp, curl and
+util-linux in a Debian 13 (trixie) builder, then copies them with their shared
+libraries onto the distroless base along with Debian's static BusyBox (shell,
+core utilities and crond). No Caddy source is compiled at this point.
 
 ## Run a custom build
 
@@ -275,6 +280,14 @@ CADDY_MODULES="github.com/caddy-dns/cloudflare@v0.2.1,github.com/mholt/caddy-l4@
   not automatic: the image ships the current Go, and very old Caddy releases
   may not build or run with it (for example v2.9.1 panics at startup with
   Go 1.27). Pin a release that supports the image's toolchain.
+- The final image is distroless (Debian 13, trixie): no package manager and no
+  distro shell. Debian's static BusyBox supplies `/bin/sh`, the core utilities
+  used by the entrypoint and update job, and `crond`; `flock` comes from
+  util-linux, and the Go toolchain, xcaddy, git, curl, msmtp and setcap are
+  copied from a Debian 13 builder with their shared libraries. Only the
+  BusyBox applets the scripts need are linked; others, such as `ps` or `wc`,
+  are not available as standalone commands (BusyBox's shell can still run
+  them). `docker exec ... sh` still works.
 - The container runs as root by default, which is required for `setcap`.
   xcaddy applies `cap_net_bind_service` so the binary can bind 80/443 even if
   you later run Caddy as a non-root user.

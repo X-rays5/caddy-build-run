@@ -192,7 +192,7 @@ jobs:
 
           # Auto-update plumbing: crond runs from the installed crontab and
           # the supervised Caddy is alive via the pidfile.
-          docker exec caddy-smoke pgrep crond
+          docker exec caddy-smoke pidof crond
           docker exec caddy-smoke test -s /var/spool/cron/crontabs/root
           docker exec caddy-smoke sh -c 'kill -0 "$(cat /tmp/caddy.pid)"'
 
@@ -272,6 +272,6 @@ jobs:
           set -eu
           set --
           for tag in $PARTIAL_TAGS; do
-            set -- "$@" -t "$tag"
+            set -- "$@" -t "${IMAGE}:${tag}"
           done
           docker buildx imagetools create "$@" "${IMAGE}:xcaddy-${VERSION}"

@@ -2,7 +2,7 @@ name: Build and publish image
 
 on:
   schedule:
-    # Nightly at 03:17 UTC: rebuilds the image (newest golang:alpine and
+    # Nightly at 03:17 UTC: rebuilds the image (newest golang:trixie and
     # xcaddy). Caddy itself is selected at container start, not here.
     - cron: "17 3 * * *"
   workflow_dispatch:
